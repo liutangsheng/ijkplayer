@@ -45,7 +45,7 @@ else
     fi
 fi
 
-function pull_fork()
+pull_fork()
 {
     echo "== pull ffmpeg fork $1 =="
     local TARGET_DIR="android/contrib/ffmpeg-$1"

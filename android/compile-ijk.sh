@@ -115,15 +115,9 @@ do_cmake_sub_cmd() {
         exit 1
     fi
 
-    local GEN_ARGS=()
-    if [ -n "$NINJA_BIN" ]; then
-        GEN_ARGS=(-G Ninja "-DCMAKE_MAKE_PROGRAM=$NINJA_BIN")
-    fi
-
-    "$CMAKE_BIN" \
+    set -- \
         -S "$IJKMEDIA_DIR" \
         -B "$BUILD_DIR" \
-        "${GEN_ARGS[@]}" \
         "-DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
         "-DANDROID_ABI=$ANDROID_ABI" \
         "-DANDROID_PLATFORM=android-21" \
@@ -132,6 +126,12 @@ do_cmake_sub_cmd() {
         "-DCMAKE_BUILD_TYPE=Release" \
         "-DIJK_ENABLE_PROFILER=$ENABLE_PROFILER" \
         "-DFFMPEG_OUTPUT_PATH=$FFMPEG_OUTPUT_PATH"
+
+    if [ -n "$NINJA_BIN" ]; then
+        set -- -G Ninja "-DCMAKE_MAKE_PROGRAM=$NINJA_BIN" "$@"
+    fi
+
+    "$CMAKE_BIN" "$@"
 
     "$CMAKE_BIN" --build "$BUILD_DIR" --parallel "$CPU_COUNT"
 

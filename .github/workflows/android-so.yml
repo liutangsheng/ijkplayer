@@ -1,0 +1,128 @@
+name: Build Android SO
+
+on:
+  push:
+    branches:
+      - master
+      - main
+  pull_request:
+    branches:
+      - master
+      - main
+  workflow_dispatch:
+    inputs:
+      abis:
+        description: Target ABIs to build
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - all32
+          - all64
+          - arm64
+          - armv7a
+          - x86
+          - x86_64
+      ffmpeg_config:
+        description: FFmpeg module config script under config/
+        required: true
+        default: module-lite.sh
+        type: choice
+        options:
+          - module-lite.sh
+          - module-lite-hevc.sh
+          - module-default.sh
+      ndk_version:
+        description: Android NDK version to install via sdkmanager
+        required: true
+        default: 28.2.13676358
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android-so:
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: ${{ inputs.ndk_version || '28.2.13676358' }}
+      TARGET_ABIS: ${{ inputs.abis || 'all' }}
+      FFMPEG_CONFIG: ${{ inputs.ffmpeg_config || 'module-lite.sh' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host build tools (nasm, ninja)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm ninja-build
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK and CMake
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "ndk;${NDK_VERSION}" "cmake;3.22.1"
+          echo "ANDROID_SDK=${ANDROID_HOME}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "ANDROID_CMAKE=${ANDROID_HOME}/cmake/3.22.1/bin/cmake" >> "$GITHUB_ENV"
+
+      - name: Select FFmpeg module configuration
+        run: |
+          cd config
+          rm -f module.sh
+          ln -s "${FFMPEG_CONFIG}" module.sh
+          ls -la module.sh
+
+      - name: Initialize FFmpeg n6.1.7, libyuv, and soundtouch
+        run: bash init-android.sh
+
+      - name: Compile FFmpeg 6.1 shared library (libijkffmpeg.so)
+        working-directory: android/contrib
+        run: bash compile-ffmpeg.sh "${TARGET_ABIS}"
+
+      - name: Compile ijkplayer native libraries via CMake
+        working-directory: android
+        run: bash compile-ijk.sh "${TARGET_ABIS}"
+
+      - name: Verify 16KB ELF LOAD alignment and collect .so artifacts
+        run: |
+          READELF="${ANDROID_NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          DIST_DIR="${RUNNER_TEMP}/ijkplayer-android-so"
+          mkdir -p "${DIST_DIR}"
+
+          found=0
+          for so in android/ijkplayer/ijkplayer-*/src/main/libs/*/*.so; do
+            [ -f "$so" ] || continue
+            found=$((found + 1))
+            abi="$(basename "$(dirname "$so")")"
+            name="$(basename "$so")"
+            echo "=== ${abi}/${name} ==="
+            "${READELF}" -l "$so" | grep -E "LOAD|0x"
+
+            bad_align=$("${READELF}" -l "$so" | awk '/^[[:space:]]*LOAD[[:space:]]/{if ($NF != "0x4000") print $NF}')
+            if [ -n "$bad_align" ]; then
+              echo "ERROR: ${so} has non-16KB LOAD alignment: ${bad_align}"
+              exit 1
+            fi
+
+            mkdir -p "${DIST_DIR}/${abi}"
+            cp -f "$so" "${DIST_DIR}/${abi}/${name}"
+          done
+
+          if [ "$found" -eq 0 ]; then
+            echo "ERROR: No .so artifacts were built"
+            exit 1
+          fi
+          find "${DIST_DIR}" -type f | sort
+
+      - name: Upload built .so artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ijkplayer-android-so-${{ env.TARGET_ABIS }}-${{ env.FFMPEG_CONFIG }}
+          path: ${{ runner.temp }}/ijkplayer-android-so
+          if-no-files-found: error
