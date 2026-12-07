@@ -1,0 +1,391 @@
+From 8a039e31c49e10bcc7915900fb490f34753b0db0 Mon Sep 17 00:00:00 2001
+From: liutangsheng <liutangsheng@qq.com>
+Date: Mon, 7 Dec 2026 09:55:27 +0800
+Subject: [PATCH 4/6] lavf: add read_header2 and find_stream_info options
+
+---
+ libavformat/avformat.h  |   5 ++
+ libavformat/concatdec.c | 112 ++++++++++++++++++++++++++++++++++------
+ libavformat/demux.c     |  87 ++++++++++++++++++++++++++++++-
+ 3 files changed, 186 insertions(+), 18 deletions(-)
+
+diff --git a/libavformat/avformat.h b/libavformat/avformat.h
+index 9bdc499..f8392a6 100644
+--- a/libavformat/avformat.h
++++ b/libavformat/avformat.h
+@@ -621,6 +621,11 @@ typedef struct AVInputFormat {
+      */
+     int (*read_header)(struct AVFormatContext *);
+ 
++    /**
++     * Used by format which open further nested input.
++     */
++    int (*read_header2)(struct AVFormatContext *, AVDictionary **options);
++
+     /**
+      * Read one packet and put it in 'pkt'. pts and flags are also
+      * set. 'avformat_new_stream' can be called only if the flag
+diff --git a/libavformat/concatdec.c b/libavformat/concatdec.c
+index d6437a4..3696e26 100644
+--- a/libavformat/concatdec.c
++++ b/libavformat/concatdec.c
+@@ -72,6 +72,8 @@ typedef struct {
+     unsigned auto_convert;
+     int segment_time_metadata;
+     int recursion_depth;
++    AVDictionary *options;
++    int error;
+ } ConcatContext;
+ 
+ static int concat_probe(const AVProbeData *probe)
+@@ -336,37 +338,70 @@ static int open_file(AVFormatContext *avf, unsigned fileno)
+ {
+     ConcatContext *cat = avf->priv_data;
+     ConcatFile *file = &cat->files[fileno];
++    AVFormatContext *new_avf = NULL;
+     AVDictionary *options = NULL;
++    AVDictionaryEntry *t = NULL;
++    int fps_flag = 0;
+     int ret;
+ 
+-    if (cat->avf)
+-        avformat_close_input(&cat->avf);
+-
+-    cat->avf = avformat_alloc_context();
+-    if (!cat->avf)
++    new_avf = avformat_alloc_context();
++    if (!new_avf)
+         return AVERROR(ENOMEM);
+ 
+-    cat->avf->flags |= avf->flags & ~AVFMT_FLAG_CUSTOM_IO;
+-    cat->avf->interrupt_callback = avf->interrupt_callback;
++    new_avf->flags |= avf->flags & ~AVFMT_FLAG_CUSTOM_IO;
++    new_avf->interrupt_callback = avf->interrupt_callback;
+ 
+-    if ((ret = ff_copy_whiteblacklists(cat->avf, avf)) < 0)
++    if ((ret = ff_copy_whiteblacklists(new_avf, avf)) < 0) {
++        avformat_free_context(new_avf);
+         return ret;
++    }
++
++    if (cat->options) {
++        ret = av_dict_copy(&options, cat->options, 0);
++        if (ret < 0) {
++            avformat_free_context(new_avf);
++            return ret;
++        }
++    }
+ 
+     ret = av_dict_copy(&options, file->options, 0);
+-    if (ret < 0)
++    if (ret < 0) {
++        av_dict_free(&options);
++        avformat_free_context(new_avf);
+         return ret;
++    }
+ 
+     ret = av_dict_set_int(&options, "recursion_depth", cat->recursion_depth - 1, 0);
+     if (ret < 0) {
+         av_dict_free(&options);
++        avformat_free_context(new_avf);
+         return ret;
+     }
+ 
+-    if ((ret = avformat_open_input(&cat->avf, file->url, NULL, &options)) < 0 ||
+-        (ret = avformat_find_stream_info(cat->avf, NULL)) < 0) {
++    av_dict_set_int(&options, "cur_file_no", fileno, 0);
++
++    t = av_dict_get(options, "skip-calc-frame-rate", NULL, AV_DICT_MATCH_CASE);
++    if (t) {
++        fps_flag = (int) strtol(t->value, NULL, 10);
++        if (fps_flag > 0) {
++            av_dict_set_int(&new_avf->metadata, "skip-calc-frame-rate", fps_flag, 0);
++        }
++    }
++
++    t = av_dict_get(options, "nb-streams", NULL, AV_DICT_MATCH_CASE);
++    if (t) {
++        int nb_streams = (int) strtol(t->value, NULL, 10);
++        if (nb_streams > 0) {
++            av_dict_set_int(&new_avf->metadata, "nb-streams", nb_streams, 0);
++            av_dict_set_int(&cat->options, "nb-streams", 0, 0);
++        }
++    }
++
++    if ((ret = avformat_open_input(&new_avf, file->url, NULL, &options)) < 0 ||
++        (ret = avformat_find_stream_info(new_avf, NULL)) < 0) {
+         av_log(avf, AV_LOG_ERROR, "Impossible to open '%s'\n", file->url);
+         av_dict_free(&options);
+-        avformat_close_input(&cat->avf);
++        avformat_close_input(&new_avf);
+         return ret;
+     }
+     av_dict_set(&options, "recursion_depth", NULL, 0);
+@@ -375,6 +410,15 @@ static int open_file(AVFormatContext *avf, unsigned fileno)
+         /* TODO log unused options once we have a proper string API */
+         av_dict_free(&options);
+     }
++
++    if (!new_avf)
++        return 0;
++
++    if (cat->avf)
++        avformat_close_input(&cat->avf);
++
++    avf->bit_rate = new_avf->bit_rate;
++    cat->avf      = new_avf;
+     cat->cur_file = file;
+     file->start_time = !fileno ? 0 :
+                        cat->files[fileno - 1].start_time +
+@@ -415,6 +459,7 @@ static int concat_read_close(AVFormatContext *avf)
+     }
+     if (cat->avf)
+         avformat_close_input(&cat->avf);
++    av_dict_free(&cat->options);
+     av_freep(&cat->files);
+     return 0;
+ }
+@@ -664,13 +709,16 @@ fail:
+     return ret == AVERROR_EOF ? 0 : ret;
+ }
+ 
+-static int concat_read_header(AVFormatContext *avf)
++static int concat_read_header(AVFormatContext *avf, AVDictionary **options)
+ {
+     ConcatContext *cat = avf->priv_data;
+     int64_t time = 0;
+     unsigned i;
+     int ret;
+ 
++    if (options && *options)
++        av_dict_copy(&cat->options, *options, 0);
++
+     if (cat->recursion_depth <= 0) {
+         av_log(avf, AV_LOG_ERROR, "Too deep recursion\n");
+         return AVERROR_INVALIDDATA;
+@@ -762,6 +810,7 @@ static int packet_after_outpoint(ConcatContext *cat, AVPacket *pkt)
+     return 0;
+ }
+ 
++#define CONCAT_MAX_OPEN_TRY 3
+ static int concat_read_packet(AVFormatContext *avf, AVPacket *pkt)
+ {
+     ConcatContext *cat = avf->priv_data;
+@@ -770,6 +819,13 @@ static int concat_read_packet(AVFormatContext *avf, AVPacket *pkt)
+     ConcatStream *cs;
+     AVStream *st;
+     FFStream *sti;
++    int try_counter = 0;
++    int is_new_st = 0;
++
++    if (cat->error) {
++        ret = cat->error;
++        return ret;
++    }
+ 
+     if (cat->eof)
+         return AVERROR_EOF;
+@@ -780,19 +836,28 @@ static int concat_read_packet(AVFormatContext *avf, AVPacket *pkt)
+     while (1) {
+         ret = av_read_frame(cat->avf, pkt);
+         if (ret == AVERROR_EOF) {
++            is_new_st = 1;
+             if ((ret = open_next_file(avf)) < 0)
+-                return ret;
++                goto open_fail;
+             continue;
+         }
+-        if (ret < 0)
++        if (ret < 0) {
++            if (avf->pb && cat->avf->pb)
++                avf->pb->error = cat->avf->pb->error;
+             return ret;
++        }
++        if (is_new_st) {
++            pkt->flags |= AV_PKT_FLAG_NEW_SEG;
++            is_new_st = 0;
++        }
+         if ((ret = match_streams(avf)) < 0) {
++            av_packet_unref(pkt);
+             return ret;
+         }
+         if (packet_after_outpoint(cat, pkt)) {
+             av_packet_unref(pkt);
+             if ((ret = open_next_file(avf)) < 0)
+-                return ret;
++                goto open_fail;
+             continue;
+         }
+         cs = &cat->cur_file->streams[pkt->stream_index];
+@@ -801,6 +866,16 @@ static int concat_read_packet(AVFormatContext *avf, AVPacket *pkt)
+             continue;
+         }
+         break;
++open_fail:
++        ++try_counter;
++        if (try_counter > CONCAT_MAX_OPEN_TRY) {
++            cat->error = ret;
++            if (avf->pb && ret != AVERROR_EOF)
++                avf->pb->error = ret;
++            return AVERROR_EOF;
++        }
++
++        av_log(avf, AV_LOG_WARNING, "open_next_file() failed (%d)\n", try_counter);
+     }
+     if ((ret = filter_packet(avf, cs, pkt)) < 0)
+         return ret;
+@@ -922,6 +997,9 @@ static int concat_seek(AVFormatContext *avf, int stream,
+     AVFormatContext *cur_avf_saved = cat->avf;
+     int ret;
+ 
++    /* reset error/complete state */
++    cat->error = 0;
++
+     if (flags & (AVSEEK_FLAG_BYTE | AVSEEK_FLAG_FRAME))
+         return AVERROR(ENOSYS);
+     cat->avf = NULL;
+@@ -970,7 +1048,7 @@ const AVInputFormat ff_concat_demuxer = {
+     .priv_data_size = sizeof(ConcatContext),
+     .flags_internal = FF_FMT_INIT_CLEANUP,
+     .read_probe     = concat_probe,
+-    .read_header    = concat_read_header,
++    .read_header2   = concat_read_header,
+     .read_packet    = concat_read_packet,
+     .read_close     = concat_read_close,
+     .read_seek2     = concat_seek,
+diff --git a/libavformat/demux.c b/libavformat/demux.c
+index ce82b47..9e2a108 100644
+--- a/libavformat/demux.c
++++ b/libavformat/demux.c
+@@ -237,6 +237,7 @@ int avformat_open_input(AVFormatContext **ps, const char *filename,
+     AVFormatContext *s = *ps;
+     FFFormatContext *si;
+     AVDictionary *tmp = NULL;
++    AVDictionary *tmp2 = NULL;
+     ID3v2ExtraMeta *id3v2_extra_meta = NULL;
+     int ret = 0;
+ 
+@@ -320,7 +321,16 @@ int avformat_open_input(AVFormatContext **ps, const char *filename,
+     if (s->pb)
+         ff_id3v2_read_dict(s->pb, &si->id3v2_meta, ID3v2_DEFAULT_MAGIC, &id3v2_extra_meta);
+ 
+-    if (s->iformat->read_header)
++    if (s->iformat->read_header2) {
++        if (options)
++            av_dict_copy(&tmp2, *options, 0);
++
++        if ((ret = s->iformat->read_header2(s, &tmp2)) < 0) {
++            if (s->iformat->flags_internal & FF_FMT_INIT_CLEANUP)
++                goto close;
++            goto fail;
++        }
++    } else if (s->iformat->read_header)
+         if ((ret = s->iformat->read_header(s)) < 0) {
+             if (s->iformat->flags_internal & FF_FMT_INIT_CLEANUP)
+                 goto close;
+@@ -362,6 +372,7 @@ int avformat_open_input(AVFormatContext **ps, const char *filename,
+     if (options) {
+         av_dict_free(options);
+         *options = tmp;
++        av_dict_free(&tmp2);
+     }
+     *ps = s;
+     return 0;
+@@ -372,6 +383,7 @@ close:
+ fail:
+     ff_id3v2_free_extra_meta(&id3v2_extra_meta);
+     av_dict_free(&tmp);
++    av_dict_free(&tmp2);
+     if (s->pb && !(s->flags & AVFMT_FLAG_CUSTOM_IO))
+         ff_format_io_close(s, &s->pb);
+     avformat_free_context(s);
+@@ -2461,6 +2473,65 @@ int avformat_find_stream_info(AVFormatContext *ic, AVDictionary **options)
+     int64_t probesize = ic->probesize;
+     int eof_reached = 0;
+     int *missing_streams = av_opt_ptr(ic->iformat->priv_class, ic->priv_data, "missing_streams");
++    AVDictionaryEntry *t;
++
++    t = av_dict_get(ic->metadata, "nb-streams", NULL, AV_DICT_MATCH_CASE);
++    if (t) {
++        int nb_streams = (int) strtol(t->value, NULL, 10);
++        if (nb_streams > 0) {
++            int64_t fast_read_size = 0;
++            int found_all_streams = 0;
++            while (!found_all_streams) {
++                const AVPacket *pkt;
++                if (fast_read_size >= probesize) {
++                    av_log(NULL, AV_LOG_INFO, "probe fail\n");
++                    return ic->nb_streams;
++                }
++
++                ret = read_frame_internal(ic, pkt1);
++                if (ret == AVERROR(EAGAIN))
++                    continue;
++                if (ret < 0) {
++                    /* EOF or error */
++                    eof_reached = 1;
++                    break;
++                }
++                pkt = pkt1;
++
++                if (!(ic->streams[pkt->stream_index]->disposition & AV_DISPOSITION_ATTACHED_PIC))
++                    fast_read_size += pkt->size;
++
++                if (!(ic->flags & AVFMT_FLAG_NOBUFFER)) {
++                    ret = avpriv_packet_list_put(&si->packet_buffer,
++                                                 pkt1, NULL, 0);
++                    if (ret < 0)
++                        goto unref_then_goto_end;
++                } else {
++                    av_packet_unref(pkt1);
++                }
++
++                for (unsigned i = 0; i < ic->nb_streams; i++) {
++                    int64_t cur_start_time = AV_NOPTS_VALUE;
++                    if (ic->streams[i]->start_time != AV_NOPTS_VALUE) {
++                        cur_start_time = av_rescale_q(ic->streams[i]->start_time,
++                                                      ic->streams[i]->time_base,
++                                                      AV_TIME_BASE_Q);
++                    }
++                    if (cur_start_time != AV_NOPTS_VALUE &&
++                        (ic->start_time == AV_NOPTS_VALUE || ic->start_time > cur_start_time)) {
++                        ic->start_time = cur_start_time;
++                    }
++                }
++
++                if (ic->nb_streams >= nb_streams && ic->start_time != AV_NOPTS_VALUE) {
++                    av_log(NULL, AV_LOG_INFO, "probe pass\n");
++                    found_all_streams = 1;
++                }
++            }
++            av_dict_set_int(&ic->metadata, "nb-streams", 0, 0);
++            return ret < 0 ? ret : ic->nb_streams;
++        }
++    }
+ 
+     flush_codecs = probesize > 0;
+ 
+@@ -2570,6 +2641,20 @@ int avformat_find_stream_info(AVFormatContext *ic, AVDictionary **options)
+ 
+             if (!has_codec_parameters(st, NULL))
+                 break;
++
++            if (ic->metadata) {
++                AVDictionaryEntry *t = av_dict_get(ic->metadata, "skip-calc-frame-rate", NULL, AV_DICT_MATCH_CASE);
++                if (t) {
++                    int fps_flag = (int) strtol(t->value, NULL, 10);
++                    if (!st->r_frame_rate.num && st->avg_frame_rate.num > 0 && st->avg_frame_rate.den > 0 && fps_flag > 0) {
++                        int avg_fps = st->avg_frame_rate.num / st->avg_frame_rate.den;
++                        if (avg_fps > 0 && avg_fps <= 120) {
++                            st->r_frame_rate.num = st->avg_frame_rate.num;
++                            st->r_frame_rate.den = st->avg_frame_rate.den;
++                        }
++                    }
++                }
++            }
+             /* If the timebase is coarse (like the usual millisecond precision
+              * of mkv), we need to analyze more frames to reliably arrive at
+              * the correct fps. */
+-- 
+2.56.1
+

@@ -35,6 +35,7 @@
 #include "hevc_nal.h"
 #include "mpeg4_esds.h"
 #include "ffpipeline_android.h"
+#include "libavcodec/bsf.h"
 
 #define AMC_USE_AVBITSTREAM_FILTER 0
 #ifndef AMCTRACE
@@ -79,7 +80,7 @@ typedef struct IJKFF_Pipenode_Opaque {
 
     AVCodecContext           *avctx; // not own
     AVCodecParameters        *codecpar;
-    AVBitStreamFilterContext *bsfc;  // own
+    AVBSFContext             *bsfc;  // own
 
 #if AMC_USE_AVBITSTREAM_FILTER
     uint8_t                  *orig_extradata;
@@ -183,22 +184,24 @@ static int recreate_format_l(JNIEnv *env, IJKFF_Pipenode *node)
             || (opaque->codecpar->codec_id == AV_CODEC_ID_HEVC && opaque->codecpar->extradata_size > 3
                 && (opaque->codecpar->extradata[0] == 1 || opaque->codecpar->extradata[1] == 1))) {
 #if AMC_USE_AVBITSTREAM_FILTER
-            if (opaque->codecpar->codec_id == AV_CODEC_ID_H264) {
-                opaque->bsfc = av_bitstream_filter_init("h264_mp4toannexb");
-                if (!opaque->bsfc) {
-                    ALOGE("Cannot open the h264_mp4toannexb BSF!\n");
+            {
+                const char *bsf_name = opaque->codecpar->codec_id == AV_CODEC_ID_H264
+                    ? "h264_mp4toannexb" : "hevc_mp4toannexb";
+                const AVBitStreamFilter *bsf = av_bsf_get_by_name(bsf_name);
+                if (!bsf || av_bsf_alloc(bsf, &opaque->bsfc) < 0) {
+                    ALOGE("Cannot open the %s BSF!\n", bsf_name);
                     goto fail;
                 }
-            } else {
-                opaque->bsfc = av_bitstream_filter_init("hevc_mp4toannexb");
-                if (!opaque->bsfc) {
-                    ALOGE("Cannot open the hevc_mp4toannexb BSF!\n");
+                if (avcodec_parameters_copy(opaque->bsfc->par_in, opaque->codecpar) < 0 ||
+                    av_bsf_init(opaque->bsfc) < 0) {
+                    av_bsf_free(&opaque->bsfc);
+                    ALOGE("Cannot init the %s BSF!\n", bsf_name);
                     goto fail;
                 }
             }
 
             opaque->orig_extradata_size = opaque->codecpar->extradata_size;
-            opaque->orig_extradata = (uint8_t*) av_mallocz(opaque->codecpar->extradata_size + FF_INPUT_BUFFER_PADDING_SIZE);
+            opaque->orig_extradata = (uint8_t*) av_mallocz(opaque->codecpar->extradata_size + AV_INPUT_BUFFER_PADDING_SIZE);
             if (!opaque->orig_extradata) {
                 goto fail;
             }
@@ -506,7 +509,6 @@ static int feed_input_buffer2(JNIEnv *env, IJKFF_Pipenode *node, int64_t timeUs,
                 d->next_pts_tb = d->start_pts_tb;
             }
         } while (ffp_is_flush_packet(&pkt) || d->queue->serial != d->pkt_serial);
-        av_packet_split_side_data(&pkt);
         av_packet_unref(&d->pkt);
         d->pkt_temp = d->pkt = pkt;
         d->packet_pending = 1;
@@ -519,20 +521,23 @@ static int feed_input_buffer2(JNIEnv *env, IJKFF_Pipenode *node, int64_t timeUs,
             size_data = av_packet_get_side_data(avpkt, AV_PKT_DATA_NEW_EXTRADATA, &size_data_size);
             // minimum avcC(sps,pps) = 7
             if (size_data && size_data_size >= 7) {
-                int             got_picture = 0;
                 AVFrame        *frame      = av_frame_alloc();
                 AVDictionary   *codec_opts = NULL;
                 const AVCodec  *codec      = opaque->decoder->avctx->codec;
                 AVCodecContext *new_avctx  = avcodec_alloc_context3(codec);
                 int change_ret = 0;
 
-                if (!new_avctx)
+                if (!new_avctx || !frame) {
+                    av_frame_free(&frame);
+                    avcodec_free_context(&new_avctx);
                     return AVERROR(ENOMEM);
+                }
 
                 avcodec_parameters_to_context(new_avctx, opaque->codecpar);
                 av_freep(&new_avctx->extradata);
                 new_avctx->extradata = av_mallocz(size_data_size + AV_INPUT_BUFFER_PADDING_SIZE);
                 if (!new_avctx->extradata) {
+                    av_frame_free(&frame);
                     avcodec_free_context(&new_avctx);
                     return AVERROR(ENOMEM);
                 }
@@ -543,12 +548,19 @@ static int feed_input_buffer2(JNIEnv *env, IJKFF_Pipenode *node, int64_t timeUs,
                 change_ret = avcodec_open2(new_avctx, codec, &codec_opts);
                 av_dict_free(&codec_opts);
                 if (change_ret < 0) {
+                    av_frame_free(&frame);
                     avcodec_free_context(&new_avctx);
                     return change_ret;
                 }
 
-                change_ret = avcodec_decode_video2(new_avctx, frame, &got_picture, avpkt);
+                change_ret = avcodec_send_packet(new_avctx, avpkt);
+                if (change_ret >= 0) {
+                    change_ret = avcodec_receive_frame(new_avctx, frame);
+                    if (change_ret == AVERROR(EAGAIN) || change_ret == AVERROR_EOF)
+                        change_ret = 0;
+                }
                 if (change_ret < 0) {
+                    av_frame_free(&frame);
                     avcodec_free_context(&new_avctx);
                     return change_ret;
                 } else {
@@ -561,7 +573,7 @@ static int feed_input_buffer2(JNIEnv *env, IJKFF_Pipenode *node, int64_t timeUs,
                     }
                 }
 
-                av_frame_unref(frame);
+                av_frame_free(&frame);
                 avcodec_free_context(&new_avctx);
             }
         }
@@ -754,7 +766,6 @@ static int feed_input_buffer(JNIEnv *env, IJKFF_Pipenode *node, int64_t timeUs, 
                 d->next_pts_tb = d->start_pts_tb;
             }
         } while (ffp_is_flush_packet(&pkt) || d->queue->serial != d->pkt_serial);
-        av_packet_split_side_data(&pkt);
         av_packet_unref(&d->pkt);
         d->pkt_temp = d->pkt = pkt;
         d->packet_pending = 1;
@@ -767,19 +778,22 @@ static int feed_input_buffer(JNIEnv *env, IJKFF_Pipenode *node, int64_t timeUs, 
             size_data = av_packet_get_side_data(avpkt, AV_PKT_DATA_NEW_EXTRADATA, &size_data_size);
             // minimum avcC(sps,pps) = 7
             if (size_data && size_data_size >= 7) {
-                int             got_picture = 0;
                 AVFrame        *frame      = av_frame_alloc();
                 AVDictionary   *codec_opts = NULL;
                 const AVCodec  *codec      = opaque->decoder->avctx->codec;
                 AVCodecContext *new_avctx  = avcodec_alloc_context3(codec);
                 int change_ret = 0;
-                if (!new_avctx)
+                if (!new_avctx || !frame) {
+                    av_frame_free(&frame);
+                    avcodec_free_context(&new_avctx);
                     return AVERROR(ENOMEM);
+                }
 
                 avcodec_parameters_to_context(new_avctx, opaque->codecpar);
                 av_freep(&new_avctx->extradata);
                 new_avctx->extradata = av_mallocz(size_data_size + AV_INPUT_BUFFER_PADDING_SIZE);
                 if (!new_avctx->extradata) {
+                    av_frame_free(&frame);
                     avcodec_free_context(&new_avctx);
                     return AVERROR(ENOMEM);
                 }
@@ -790,12 +804,19 @@ static int feed_input_buffer(JNIEnv *env, IJKFF_Pipenode *node, int64_t timeUs, 
                 change_ret = avcodec_open2(new_avctx, codec, &codec_opts);
                 av_dict_free(&codec_opts);
                 if (change_ret < 0) {
+                    av_frame_free(&frame);
                     avcodec_free_context(&new_avctx);
                     return change_ret;
                 }
 
-                change_ret = avcodec_decode_video2(new_avctx, frame, &got_picture, avpkt);
+                change_ret = avcodec_send_packet(new_avctx, avpkt);
+                if (change_ret >= 0) {
+                    change_ret = avcodec_receive_frame(new_avctx, frame);
+                    if (change_ret == AVERROR(EAGAIN) || change_ret == AVERROR_EOF)
+                        change_ret = 0;
+                }
                 if (change_ret < 0) {
+                    av_frame_free(&frame);
                     avcodec_free_context(&new_avctx);
                     return change_ret;
                 } else {
@@ -808,32 +829,37 @@ static int feed_input_buffer(JNIEnv *env, IJKFF_Pipenode *node, int64_t timeUs, 
                     }
                 }
 
-                av_frame_unref(frame);
+                av_frame_free(&frame);
                 avcodec_free_context(&new_avctx);
             }
         }
 
 #if AMC_USE_AVBITSTREAM_FILTER
-        // d->pkt_temp->data could be allocated by av_bitstream_filter_filter
         if (d->bfsc_ret > 0) {
             if (d->bfsc_data)
                 av_freep(&d->bfsc_data);
             d->bfsc_ret = 0;
         }
-        d->bfsc_ret =
-            av_bitstream_filter_filter(opaque->bsfc, opaque->avctx, NULL, &d->pkt_temp.data, &d->pkt_temp.size,
-                                       d->pkt.data, d->pkt.size, d->pkt.flags & AV_PKT_FLAG_KEY);
-        if (d->bfsc_ret > 0) {
-            d->bfsc_data = d->pkt_temp.data;
-        } else if (d->bfsc_ret < 0) {
-            ALOGE("%s: av_bitstream_filter_filter failed\n", __func__);
-            ret = -1;
-            goto fail;
-        }
-
-        if (d->pkt_temp.size == d->pkt.size + opaque->avctx->extradata_size) {
-            d->pkt_temp.data += opaque->avctx->extradata_size;
-            d->pkt_temp.size  = d->pkt.size;
+        {
+            AVPacket *bsf_pkt = av_packet_clone(&d->pkt);
+            if (!bsf_pkt || av_bsf_send_packet(opaque->bsfc, bsf_pkt) < 0 ||
+                av_bsf_receive_packet(opaque->bsfc, bsf_pkt) < 0) {
+                av_packet_free(&bsf_pkt);
+                ALOGE("%s: av_bsf_receive_packet failed\n", __func__);
+                ret = -1;
+                goto fail;
+            }
+            d->bfsc_data = av_malloc(bsf_pkt->size);
+            if (!d->bfsc_data) {
+                av_packet_free(&bsf_pkt);
+                ret = AVERROR(ENOMEM);
+                goto fail;
+            }
+            memcpy(d->bfsc_data, bsf_pkt->data, bsf_pkt->size);
+            d->pkt_temp.data = d->bfsc_data;
+            d->pkt_temp.size = bsf_pkt->size;
+            d->bfsc_ret = 1;
+            av_packet_free(&bsf_pkt);
         }
 
         AMCTRACE("bsfc->filter(%d): %p[%d] -> %p[%d]", d->bfsc_ret, d->pkt.data, (int)d->pkt.size, d->pkt_temp.data, (int)d->pkt_temp.size);
@@ -1429,8 +1455,7 @@ static void func_destroy(IJKFF_Pipenode *node)
     av_freep(&opaque->orig_extradata);
 
     if (opaque->bsfc) {
-        av_bitstream_filter_close(opaque->bsfc);
-        opaque->bsfc = NULL;
+        av_bsf_free(&opaque->bsfc);
     }
 #endif
 
@@ -1499,7 +1524,7 @@ static int drain_output_buffer2(JNIEnv *env, IJKFF_Pipenode *node, int64_t timeU
                 }
             }
         }
-        ret = ffp_queue_picture(ffp, frame, pts, duration, av_frame_get_pkt_pos(frame), is->viddec.pkt_serial);
+        ret = ffp_queue_picture(ffp, frame, pts, duration, frame->pkt_pos, is->viddec.pkt_serial);
         if (ret) {
             if (frame->opaque)
                 SDL_VoutAndroid_releaseBufferProxyP(opaque->weak_vout, (SDL_AMediaCodecBufferProxy **)&frame->opaque, false);
@@ -1640,7 +1665,7 @@ static int func_run_sync(IJKFF_Pipenode *node)
                     }
                 }
             }
-            ret = ffp_queue_picture(ffp, frame, pts, duration, av_frame_get_pkt_pos(frame), is->viddec.pkt_serial);
+            ret = ffp_queue_picture(ffp, frame, pts, duration, frame->pkt_pos, is->viddec.pkt_serial);
             if (ret) {
                 if (frame->opaque)
                     SDL_VoutAndroid_releaseBufferProxyP(opaque->weak_vout, (SDL_AMediaCodecBufferProxy **)&frame->opaque, false);

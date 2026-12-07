@@ -275,7 +275,7 @@ typedef struct Decoder {
 typedef struct VideoState {
     SDL_Thread *read_tid;
     SDL_Thread _read_tid;
-    AVInputFormat *iformat;
+    const AVInputFormat *iformat;
     int abort_request;
     int force_refresh;
     int paused;
@@ -422,7 +422,7 @@ typedef struct VideoState {
 
 /* options specified by the user */
 #ifdef FFP_MERGE
-static AVInputFormat *file_iformat;
+static const AVInputFormat *file_iformat;
 static const char *input_filename;
 static const char *window_title;
 static int default_width  = 640;
@@ -568,7 +568,7 @@ typedef struct FFPlayer {
 
     /* ffplay options specified by the user */
 #ifdef FFP_MERGE
-    AVInputFormat *file_iformat;
+    const AVInputFormat *file_iformat;
 #endif
     char *input_filename;
 #ifdef FFP_MERGE

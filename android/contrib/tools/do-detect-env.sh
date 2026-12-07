@@ -35,65 +35,46 @@ if [ -z "$ANDROID_NDK" ]; then
     exit 1
 fi
 
-
-
-# try to detect NDK version
-export IJK_GCC_VER=4.9
-export IJK_GCC_64_VER=4.9
-export IJK_MAKE_TOOLCHAIN_FLAGS=
 export IJK_MAKE_FLAG=
-export IJK_NDK_REL=$(grep -o '^r[0-9]*.*' $ANDROID_NDK/RELEASE.TXT 2>/dev/null | sed 's/[[:space:]]*//g' | cut -b2-)
-case "$IJK_NDK_REL" in
-    10e*)
-        # we don't use 4.4.3 because it doesn't handle threads correctly.
-        if test -d ${ANDROID_NDK}/toolchains/arm-linux-androideabi-4.8
-        # if gcc 4.8 is present, it's there for all the archs (x86, mips, arm)
-        then
-            echo "NDKr$IJK_NDK_REL detected"
+export IJK_NDK_REL=$(grep -o '^Pkg\.Revision.*=[0-9]*.*' "$ANDROID_NDK/source.properties" 2>/dev/null | sed 's/[[:space:]]*//g' | cut -d "=" -f 2)
+echo "IJK_NDK_REL=$IJK_NDK_REL"
 
-            case "$UNAME_S" in
-                Darwin)
-                    export IJK_MAKE_TOOLCHAIN_FLAGS="$IJK_MAKE_TOOLCHAIN_FLAGS --system=darwin-x86_64"
-                ;;
-                CYGWIN_NT-*)
-                    export IJK_MAKE_TOOLCHAIN_FLAGS="$IJK_MAKE_TOOLCHAIN_FLAGS --system=windows-x86_64"
-                ;;
-            esac
-        else
-            echo "You need the NDKr10e or later"
-            exit 1
-        fi
-    ;;
-    *)
-        IJK_NDK_REL=$(grep -o '^Pkg\.Revision.*=[0-9]*.*' $ANDROID_NDK/source.properties 2>/dev/null | sed 's/[[:space:]]*//g' | cut -d "=" -f 2)
-        echo "IJK_NDK_REL=$IJK_NDK_REL"
-        case "$IJK_NDK_REL" in
-            11*|12*|13*|14*)
-                if test -d ${ANDROID_NDK}/toolchains/arm-linux-androideabi-4.9
-                then
-                    echo "NDKr$IJK_NDK_REL detected"
-                else
-                    echo "You need the NDKr10e or later"
-                    exit 1
-                fi
-            ;;
-            *)
-                echo "You need the NDKr10e or later"
-                exit 1
-            ;;
-        esac
-    ;;
-esac
-
+IJK_NDK_MAJOR=${IJK_NDK_REL%%.*}
+if [ -z "$IJK_NDK_MAJOR" ] || [ "$IJK_NDK_MAJOR" -lt 19 ] 2>/dev/null; then
+    echo "You need the NDK r19 or later (detected: ${IJK_NDK_REL:-unknown})"
+    exit 1
+fi
 
 case "$UNAME_S" in
     Darwin)
-        export IJK_MAKE_FLAG=-j`sysctl -n machdep.cpu.thread_count`
+        if [ -d "$ANDROID_NDK/toolchains/llvm/prebuilt/darwin-arm64/bin" ]; then
+            IJK_HOST_TAG=darwin-arm64
+        else
+            IJK_HOST_TAG=darwin-x86_64
+        fi
+        export IJK_MAKE_FLAG=-j$(sysctl -n machdep.cpu.thread_count)
     ;;
-    CYGWIN_NT-*)
+    Linux)
+        IJK_HOST_TAG=linux-x86_64
+        export IJK_MAKE_FLAG=-j$(nproc)
+    ;;
+    CYGWIN_NT-*|MINGW*)
+        IJK_HOST_TAG=windows-x86_64
         IJK_WIN_TEMP="$(cygpath -am /tmp)"
         export TEMPDIR=$IJK_WIN_TEMP/
-
         echo "Cygwin temp prefix=$IJK_WIN_TEMP/"
     ;;
+    *)
+        IJK_HOST_TAG=linux-x86_64
+    ;;
 esac
+
+export IJK_NDK_TOOLCHAIN_BIN="$ANDROID_NDK/toolchains/llvm/prebuilt/$IJK_HOST_TAG/bin"
+export IJK_NDK_SYSROOT="$ANDROID_NDK/toolchains/llvm/prebuilt/$IJK_HOST_TAG/sysroot"
+
+if [ ! -d "$IJK_NDK_TOOLCHAIN_BIN" ]; then
+    echo "Cannot find NDK LLVM toolchain at: $IJK_NDK_TOOLCHAIN_BIN"
+    exit 1
+fi
+
+echo "NDKr$IJK_NDK_REL detected (LLVM toolchain: $IJK_HOST_TAG)"

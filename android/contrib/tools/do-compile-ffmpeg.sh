@@ -33,19 +33,19 @@ FF_BUILD_OPT=$2
 echo "FF_ARCH=$FF_ARCH"
 echo "FF_BUILD_OPT=$FF_BUILD_OPT"
 if [ -z "$FF_ARCH" ]; then
-    echo "You must specific an architecture 'arm, armv7a, x86, ...'."
+    echo "You must specific an architecture 'armv7a, arm64, x86, x86_64'."
     echo ""
     exit 1
 fi
 
 
 FF_BUILD_ROOT=`pwd`
-FF_ANDROID_PLATFORM=android-9
+FF_ANDROID_API=21
 
 
 FF_BUILD_NAME=
 FF_SOURCE=
-FF_CROSS_PREFIX=
+FF_TARGET_TRIPLE=
 FF_DEP_OPENSSL_INC=
 FF_DEP_OPENSSL_LIB=
 
@@ -59,55 +59,36 @@ FF_EXTRA_LDFLAGS=
 FF_DEP_LIBS=
 
 FF_MODULE_DIRS="compat libavcodec libavfilter libavformat libavutil libswresample libswscale"
-FF_ASSEMBLER_SUB_DIRS=
 
 
 #--------------------
 echo ""
 echo "--------------------"
-echo "[*] make NDK standalone toolchain"
+echo "[*] detect NDK LLVM toolchain"
 echo "--------------------"
 . ./tools/do-detect-env.sh
-FF_MAKE_TOOLCHAIN_FLAGS=$IJK_MAKE_TOOLCHAIN_FLAGS
 FF_MAKE_FLAGS=$IJK_MAKE_FLAG
-FF_GCC_VER=$IJK_GCC_VER
-FF_GCC_64_VER=$IJK_GCC_64_VER
 
 
-#----- armv7a begin -----
+#----- arch config -----
 if [ "$FF_ARCH" = "armv7a" ]; then
     FF_BUILD_NAME=ffmpeg-armv7a
     FF_BUILD_NAME_OPENSSL=openssl-armv7a
     FF_BUILD_NAME_LIBSOXR=libsoxr-armv7a
     FF_SOURCE=$FF_BUILD_ROOT/$FF_BUILD_NAME
 
-    FF_CROSS_PREFIX=arm-linux-androideabi
-    FF_TOOLCHAIN_NAME=${FF_CROSS_PREFIX}-${FF_GCC_VER}
+    FF_TARGET_TRIPLE=armv7a-linux-androideabi${FF_ANDROID_API}
 
-    FF_CFG_FLAGS="$FF_CFG_FLAGS --arch=arm --cpu=cortex-a8"
+    FF_CFG_FLAGS="$FF_CFG_FLAGS --arch=arm --cpu=armv7-a"
     FF_CFG_FLAGS="$FF_CFG_FLAGS --enable-neon"
     FF_CFG_FLAGS="$FF_CFG_FLAGS --enable-thumb"
 
-    FF_EXTRA_CFLAGS="$FF_EXTRA_CFLAGS -march=armv7-a -mcpu=cortex-a8 -mfpu=vfpv3-d16 -mfloat-abi=softfp -mthumb"
+    FF_EXTRA_CFLAGS="$FF_EXTRA_CFLAGS -march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16 -mthumb"
     FF_EXTRA_LDFLAGS="$FF_EXTRA_LDFLAGS -Wl,--fix-cortex-a8"
 
-    FF_ASSEMBLER_SUB_DIRS="arm"
-
 elif [ "$FF_ARCH" = "armv5" ]; then
-    FF_BUILD_NAME=ffmpeg-armv5
-    FF_BUILD_NAME_OPENSSL=openssl-armv5
-    FF_BUILD_NAME_LIBSOXR=libsoxr-armv5
-    FF_SOURCE=$FF_BUILD_ROOT/$FF_BUILD_NAME
-
-    FF_CROSS_PREFIX=arm-linux-androideabi
-    FF_TOOLCHAIN_NAME=${FF_CROSS_PREFIX}-${FF_GCC_VER}
-
-    FF_CFG_FLAGS="$FF_CFG_FLAGS --arch=arm"
-
-    FF_EXTRA_CFLAGS="$FF_EXTRA_CFLAGS -march=armv5te -mtune=arm9tdmi -msoft-float"
-    FF_EXTRA_LDFLAGS="$FF_EXTRA_LDFLAGS"
-
-    FF_ASSEMBLER_SUB_DIRS="arm"
+    echo "armv5 (armeabi) has been removed; use armv7a or arm64."
+    exit 1
 
 elif [ "$FF_ARCH" = "x86" ]; then
     FF_BUILD_NAME=ffmpeg-x86
@@ -115,51 +96,41 @@ elif [ "$FF_ARCH" = "x86" ]; then
     FF_BUILD_NAME_LIBSOXR=libsoxr-x86
     FF_SOURCE=$FF_BUILD_ROOT/$FF_BUILD_NAME
 
-    FF_CROSS_PREFIX=i686-linux-android
-    FF_TOOLCHAIN_NAME=x86-${FF_GCC_VER}
+    FF_TARGET_TRIPLE=i686-linux-android${FF_ANDROID_API}
 
-    FF_CFG_FLAGS="$FF_CFG_FLAGS --arch=x86 --cpu=i686 --enable-yasm"
+    FF_CFG_FLAGS="$FF_CFG_FLAGS --arch=x86 --cpu=i686"
 
-    FF_EXTRA_CFLAGS="$FF_EXTRA_CFLAGS -march=atom -msse3 -ffast-math -mfpmath=sse"
-    FF_EXTRA_LDFLAGS="$FF_EXTRA_LDFLAGS"
-
-    FF_ASSEMBLER_SUB_DIRS="x86"
+    FF_EXTRA_CFLAGS="$FF_EXTRA_CFLAGS -march=i686 -mssse3 -mfpmath=sse -m32"
 
 elif [ "$FF_ARCH" = "x86_64" ]; then
-    FF_ANDROID_PLATFORM=android-21
-
     FF_BUILD_NAME=ffmpeg-x86_64
     FF_BUILD_NAME_OPENSSL=openssl-x86_64
     FF_BUILD_NAME_LIBSOXR=libsoxr-x86_64
     FF_SOURCE=$FF_BUILD_ROOT/$FF_BUILD_NAME
 
-    FF_CROSS_PREFIX=x86_64-linux-android
-    FF_TOOLCHAIN_NAME=${FF_CROSS_PREFIX}-${FF_GCC_64_VER}
+    FF_TARGET_TRIPLE=x86_64-linux-android${FF_ANDROID_API}
 
-    FF_CFG_FLAGS="$FF_CFG_FLAGS --arch=x86_64 --enable-yasm"
+    FF_CFG_FLAGS="$FF_CFG_FLAGS --arch=x86_64"
+    if command -v nasm >/dev/null 2>&1; then
+        FF_CFG_FLAGS="$FF_CFG_FLAGS --enable-x86asm --x86asmexe=nasm"
+    elif command -v yasm >/dev/null 2>&1; then
+        FF_CFG_FLAGS="$FF_CFG_FLAGS --enable-x86asm --x86asmexe=yasm"
+    else
+        echo "nasm/yasm not found, disabling x86asm for x86_64"
+        FF_CFG_FLAGS="$FF_CFG_FLAGS --disable-x86asm"
+    fi
 
-    FF_EXTRA_CFLAGS="$FF_EXTRA_CFLAGS"
-    FF_EXTRA_LDFLAGS="$FF_EXTRA_LDFLAGS"
-
-    FF_ASSEMBLER_SUB_DIRS="x86"
+    FF_EXTRA_CFLAGS="$FF_EXTRA_CFLAGS -march=x86-64 -msse4.2 -mpopcnt -m64"
 
 elif [ "$FF_ARCH" = "arm64" ]; then
-    FF_ANDROID_PLATFORM=android-21
-
     FF_BUILD_NAME=ffmpeg-arm64
     FF_BUILD_NAME_OPENSSL=openssl-arm64
     FF_BUILD_NAME_LIBSOXR=libsoxr-arm64
     FF_SOURCE=$FF_BUILD_ROOT/$FF_BUILD_NAME
 
-    FF_CROSS_PREFIX=aarch64-linux-android
-    FF_TOOLCHAIN_NAME=${FF_CROSS_PREFIX}-${FF_GCC_64_VER}
+    FF_TARGET_TRIPLE=aarch64-linux-android${FF_ANDROID_API}
 
-    FF_CFG_FLAGS="$FF_CFG_FLAGS --arch=aarch64 --enable-yasm"
-
-    FF_EXTRA_CFLAGS="$FF_EXTRA_CFLAGS"
-    FF_EXTRA_LDFLAGS="$FF_EXTRA_LDFLAGS"
-
-    FF_ASSEMBLER_SUB_DIRS="aarch64 neon"
+    FF_CFG_FLAGS="$FF_CFG_FLAGS --arch=aarch64 --enable-neon"
 
 else
     echo "unknown architecture $FF_ARCH";
@@ -175,36 +146,21 @@ if [ ! -d $FF_SOURCE ]; then
     exit 1
 fi
 
-FF_TOOLCHAIN_PATH=$FF_BUILD_ROOT/build/$FF_BUILD_NAME/toolchain
-FF_MAKE_TOOLCHAIN_FLAGS="$FF_MAKE_TOOLCHAIN_FLAGS --install-dir=$FF_TOOLCHAIN_PATH"
-
-FF_SYSROOT=$FF_TOOLCHAIN_PATH/sysroot
-FF_PREFIX=$FF_BUILD_ROOT/build/$FF_BUILD_NAME/output
-FF_DEP_OPENSSL_INC=$FF_BUILD_ROOT/build/$FF_BUILD_NAME_OPENSSL/output/include
-FF_DEP_OPENSSL_LIB=$FF_BUILD_ROOT/build/$FF_BUILD_NAME_OPENSSL/output/lib
-FF_DEP_LIBSOXR_INC=$FF_BUILD_ROOT/build/$FF_BUILD_NAME_LIBSOXR/output/include
-FF_DEP_LIBSOXR_LIB=$FF_BUILD_ROOT/build/$FF_BUILD_NAME_LIBSOXR/output/lib
+FF_SYSROOT="$IJK_NDK_SYSROOT"
+FF_PREFIX="$FF_BUILD_ROOT/build/$FF_BUILD_NAME/output"
+FF_DEP_OPENSSL_INC="$FF_BUILD_ROOT/build/$FF_BUILD_NAME_OPENSSL/output/include"
+FF_DEP_OPENSSL_LIB="$FF_BUILD_ROOT/build/$FF_BUILD_NAME_OPENSSL/output/lib"
+FF_DEP_LIBSOXR_INC="$FF_BUILD_ROOT/build/$FF_BUILD_NAME_LIBSOXR/output/include"
+FF_DEP_LIBSOXR_LIB="$FF_BUILD_ROOT/build/$FF_BUILD_NAME_LIBSOXR/output/lib"
 
 case "$UNAME_S" in
-    CYGWIN_NT-*)
+    CYGWIN_NT-*|MINGW*)
         FF_SYSROOT="$(cygpath -am $FF_SYSROOT)"
         FF_PREFIX="$(cygpath -am $FF_PREFIX)"
     ;;
 esac
 
-
-mkdir -p $FF_PREFIX
-# mkdir -p $FF_SYSROOT
-
-
-FF_TOOLCHAIN_TOUCH="$FF_TOOLCHAIN_PATH/touch"
-if [ ! -f "$FF_TOOLCHAIN_TOUCH" ]; then
-    $ANDROID_NDK/build/tools/make-standalone-toolchain.sh \
-        $FF_MAKE_TOOLCHAIN_FLAGS \
-        --platform=$FF_ANDROID_PLATFORM \
-        --toolchain=$FF_TOOLCHAIN_NAME
-    touch $FF_TOOLCHAIN_TOUCH;
-fi
+mkdir -p "$FF_PREFIX"
 
 
 #--------------------
@@ -212,28 +168,19 @@ echo ""
 echo "--------------------"
 echo "[*] check ffmpeg env"
 echo "--------------------"
-export PATH=$FF_TOOLCHAIN_PATH/bin/:$PATH
-#export CC="ccache ${FF_CROSS_PREFIX}-gcc"
-export CC="${FF_CROSS_PREFIX}-gcc"
-export LD=${FF_CROSS_PREFIX}-ld
-export AR=${FF_CROSS_PREFIX}-ar
-export STRIP=${FF_CROSS_PREFIX}-strip
+export PATH="$IJK_NDK_TOOLCHAIN_BIN:$PATH"
+export CC="${IJK_NDK_TOOLCHAIN_BIN}/${FF_TARGET_TRIPLE}-clang"
+export CXX="${IJK_NDK_TOOLCHAIN_BIN}/${FF_TARGET_TRIPLE}-clang++"
+export AR="${IJK_NDK_TOOLCHAIN_BIN}/llvm-ar"
+export RANLIB="${IJK_NDK_TOOLCHAIN_BIN}/llvm-ranlib"
+export NM="${IJK_NDK_TOOLCHAIN_BIN}/llvm-nm"
+export STRIP="${IJK_NDK_TOOLCHAIN_BIN}/llvm-strip"
 
 FF_CFLAGS="-O3 -Wall -pipe \
-    -std=c99 \
-    -ffast-math \
-    -fstrict-aliasing -Werror=strict-aliasing \
-    -Wno-psabi -Wa,--noexecstack \
     -DANDROID -DNDEBUG"
 
-# cause av_strlcpy crash with gcc4.7, gcc4.8
-# -fmodulo-sched -fmodulo-sched-allow-regmoves
-
-# --enable-thumb is OK
-#FF_CFLAGS="$FF_CFLAGS -mthumb"
-
-# not necessary
-#FF_CFLAGS="$FF_CFLAGS -finline-limit=300"
+# 16KB page size alignment for Android 15+
+FF_EXTRA_LDFLAGS="$FF_EXTRA_LDFLAGS -Wl,-z,max-page-size=16384"
 
 export COMMON_FF_CFG_FLAGS=
 . $FF_BUILD_ROOT/../../config/module.sh
@@ -265,9 +212,15 @@ FF_CFG_FLAGS="$FF_CFG_FLAGS $COMMON_FF_CFG_FLAGS"
 FF_CFG_FLAGS="$FF_CFG_FLAGS --prefix=$FF_PREFIX"
 
 # Advanced options (experts only):
-FF_CFG_FLAGS="$FF_CFG_FLAGS --cross-prefix=${FF_CROSS_PREFIX}-"
+FF_CFG_FLAGS="$FF_CFG_FLAGS --cc=$CC"
+FF_CFG_FLAGS="$FF_CFG_FLAGS --cxx=$CXX"
+FF_CFG_FLAGS="$FF_CFG_FLAGS --ar=$AR"
+FF_CFG_FLAGS="$FF_CFG_FLAGS --ranlib=$RANLIB"
+FF_CFG_FLAGS="$FF_CFG_FLAGS --nm=$NM"
+FF_CFG_FLAGS="$FF_CFG_FLAGS --strip=$STRIP"
+FF_CFG_FLAGS="$FF_CFG_FLAGS --sysroot=$FF_SYSROOT"
 FF_CFG_FLAGS="$FF_CFG_FLAGS --enable-cross-compile"
-FF_CFG_FLAGS="$FF_CFG_FLAGS --target-os=linux"
+FF_CFG_FLAGS="$FF_CFG_FLAGS --target-os=android"
 FF_CFG_FLAGS="$FF_CFG_FLAGS --enable-pic"
 # FF_CFG_FLAGS="$FF_CFG_FLAGS --disable-symver"
 
@@ -326,30 +279,11 @@ echo "[*] link ffmpeg"
 echo "--------------------"
 echo $FF_EXTRA_LDFLAGS
 
-FF_C_OBJ_FILES=
-FF_ASM_OBJ_FILES=
-for MODULE_DIR in $FF_MODULE_DIRS
-do
-    C_OBJ_FILES="$MODULE_DIR/*.o"
-    if ls $C_OBJ_FILES 1> /dev/null 2>&1; then
-        echo "link $MODULE_DIR/*.o"
-        FF_C_OBJ_FILES="$FF_C_OBJ_FILES $C_OBJ_FILES"
-    fi
+FF_OBJ_FILES=$(find $FF_MODULE_DIRS -name "*.o" -not -path "*/tests/*" | sort)
 
-    for ASM_SUB_DIR in $FF_ASSEMBLER_SUB_DIRS
-    do
-        ASM_OBJ_FILES="$MODULE_DIR/$ASM_SUB_DIR/*.o"
-        if ls $ASM_OBJ_FILES 1> /dev/null 2>&1; then
-            echo "link $MODULE_DIR/$ASM_SUB_DIR/*.o"
-            FF_ASM_OBJ_FILES="$FF_ASM_OBJ_FILES $ASM_OBJ_FILES"
-        fi
-    done
-done
-
-$CC -lm -lz -shared --sysroot=$FF_SYSROOT -Wl,--no-undefined -Wl,-z,noexecstack $FF_EXTRA_LDFLAGS \
+$CC -lm -lz -shared --sysroot=$FF_SYSROOT -Wl,--no-undefined -Wl,-Bsymbolic -Wl,-z,noexecstack $FF_EXTRA_LDFLAGS \
     -Wl,-soname,libijkffmpeg.so \
-    $FF_C_OBJ_FILES \
-    $FF_ASM_OBJ_FILES \
+    $FF_OBJ_FILES \
     $FF_DEP_LIBS \
     -o $FF_PREFIX/libijkffmpeg.so
 

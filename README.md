@@ -25,7 +25,6 @@ dependencies {
     compile 'tv.danmaku.ijk.media:ijkplayer-armv7a:0.8.8'
 
     # Other ABIs: optional
-    compile 'tv.danmaku.ijk.media:ijkplayer-armv5:0.8.8'
     compile 'tv.danmaku.ijk.media:ijkplayer-arm64:0.8.8'
     compile 'tv.danmaku.ijk.media:ijkplayer-x86:0.8.8'
     compile 'tv.danmaku.ijk.media:ijkplayer-x86_64:0.8.8'
@@ -39,11 +38,12 @@ dependencies {
 
 ### My Build Environment
 - Common
- - Mac OS X 10.11.5
+ - macOS (tested on Darwin arm64) / Linux
 - Android
- - [NDK r10e](http://developer.android.com/tools/sdk/ndk/index.html)
- - Android Studio 2.1.3
- - Gradle 2.14.1
+ - FFmpeg `n6.1.7` (with Bilibili patches under `android/contrib/patches/ffmpeg-n6.1/`)
+ - Android NDK r19+ LLVM toolchain (verified with NDK `27.0.12077973` and `28.2.13676358`)
+ - CMake 3.18+ & Ninja (auto-detected from `$ANDROID_CMAKE`, `PATH`, or Android SDK `cmake/`, verified with SDK CMake `3.22.1`)
+ - Target API 21+ (`android-21`) with 16KB ELF page-size alignment (`0x4000`)
 - iOS
  - Xcode 7.3 (7D175)
 - [HomeBrew](http://brew.sh)
@@ -58,8 +58,10 @@ dependencies {
  - remove rarely used ffmpeg components to reduce binary size [config/module-lite.sh](config/module-lite.sh)
  - workaround for some buggy online video.
 - Android
- - platform: API 9~23
- - cpu: ARMv7a, ARM64v8a, x86 (ARMv5 is not tested on real devices)
+ - platform: API 21+ (`android-21`)
+ - cpu: `armeabi-v7a`, `arm64-v8a`, `x86`, `x86_64` (16KB page-size aligned; `armv5` removed)
+ - ffmpeg: FFmpeg 6.1 (`n6.1.7`) built as `libijkffmpeg.so`
+ - native-build: CMake ([ijkmedia/CMakeLists.txt](ijkmedia/CMakeLists.txt)) + Ninja via `android/compile-ijk.sh`
  - api: [MediaPlayer-like](android/ijkplayer/ijkplayer-java/src/main/java/tv/danmaku/ijk/media/player/IMediaPlayer.java)
  - video-output: NativeWindow, OpenGL ES 2.0
  - audio-output: AudioTrack, OpenSL ES
@@ -82,17 +84,15 @@ dependencies {
 
 ### Before Build
 ```
-# install homebrew, git, yasm
-ruby -e "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/master/install)"
+# install git (and optionally nasm/yasm for x86_64 FFmpeg asm; otherwise --disable-x86asm is used automatically)
 brew install git
-brew install yasm
+# brew install nasm
 
-# add these lines to your ~/.bash_profile or ~/.profile
+# install Android NDK (r19+, e.g. r27/r28) and CMake via Android Studio SDK Manager
+# add these lines to your ~/.zshrc or ~/.bash_profile
 # export ANDROID_SDK=<your sdk path>
 # export ANDROID_NDK=<your ndk path>
-
-# on Cygwin (unmaintained)
-# install git, make, yasm
+# export ANDROID_CMAKE=<optional custom cmake binary path>
 ```
 
 - If you prefer more codec/format
@@ -135,55 +135,39 @@ sudo dpkg-reconfigure dash
 
 ### Build Android
 ```
-git clone https://github.com/Bilibili/ijkplayer.git ijkplayer-android
-cd ijkplayer-android
-git checkout -B latest k0.8.8
-
+# 1. Initialize FFmpeg n6.1.7 (with patches), libyuv, and soundtouch for Android ABIs (armv7a, arm64, x86, x86_64)
 ./init-android.sh
 
+# 2. Build libijkffmpeg.so for all ABIs (or a specific ABI: armv7a|arm64|x86|x86_64)
 cd android/contrib
 ./compile-ffmpeg.sh clean
 ./compile-ffmpeg.sh all
 
+# 3. Build libijksdl.so & libijkplayer.so via CMake + Ninja and install stripped .so files to libs/<abi>/
 cd ..
 ./compile-ijk.sh all
+# Optional subcommands:
+#   ./compile-ijk.sh arm64 rebuild
+#   ./compile-ijk.sh all clean
+#   ./compile-ijk.sh armv7a prof
 
-# Android Studio:
-#     Open an existing Android Studio project
-#     Select android/ijkplayer/ and import
+# Output shared libraries (16KB page-size aligned):
+#   android/ijkplayer/ijkplayer-armv7a/src/main/libs/armeabi-v7a/libijk{ffmpeg,sdl,player}.so
+#   android/ijkplayer/ijkplayer-arm64/src/main/libs/arm64-v8a/libijk{ffmpeg,sdl,player}.so
+#   android/ijkplayer/ijkplayer-x86/src/main/libs/x86/libijk{ffmpeg,sdl,player}.so
+#   android/ijkplayer/ijkplayer-x86_64/src/main/libs/x86_64/libijk{ffmpeg,sdl,player}.so
 #
-#     define ext block in your root build.gradle
-#     ext {
-#       compileSdkVersion = 23       // depending on your sdk version
-#       buildToolsVersion = "23.0.0" // depending on your build tools version
+# Direct CMake invocation (if integrating ijkmedia/CMakeLists.txt directly):
+#   cmake -S ijkmedia -B android/build/cmake-arm64 -G Ninja \
+#     -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK/build/cmake/android.toolchain.cmake \
+#     -DANDROID_ABI=arm64-v8a \
+#     -DANDROID_PLATFORM=android-21 \
+#     -DANDROID_STL=c++_static \
+#     -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
+#     -DCMAKE_BUILD_TYPE=Release
 #
-#       targetSdkVersion = 23        // depending on your sdk version
-#     }
-#
-# If you want to enable debugging ijkplayer(native modules) on Android Studio 2.2+: (experimental)
-#     sh android/patch-debugging-with-lldb.sh armv7a
-#     Install Android Studio 2.2(+)
-#     Preference -> Android SDK -> SDK Tools
-#     Select (LLDB, NDK, Android SDK Build-tools,Cmake) and install
-#     Open an existing Android Studio project
-#     Select android/ijkplayer
-#     Sync Project with Gradle Files
-#     Run -> Edit Configurations -> Debugger -> Symbol Directories
-#     Add "ijkplayer-armv7a/.externalNativeBuild/ndkBuild/release/obj/local/armeabi-v7a" to Symbol Directories
-#     Run -> Debug 'ijkplayer-example'
-#     if you want to reverse patches:
-#     sh patch-debugging-with-lldb.sh reverse armv7a
-#
-# Eclipse: (obselete)
-#     File -> New -> Project -> Android Project from Existing Code
-#     Select android/ and import all project
-#     Import appcompat-v7
-#     Import preference-v7
-#
-# Gradle
-#     cd ijkplayer
-#     gradle
-
+# Android Studio / Gradle:
+#     Open android/ijkplayer/ and import; module build.gradle files consume prebuilt libraries from src/main/libs
 ```
 
 
