@@ -5,6 +5,9 @@ on:
     branches:
       - master
       - main
+    tags:
+      - 'v*'
+      - 'k*'
   pull_request:
     branches:
       - master
@@ -42,6 +45,9 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: write
 
 jobs:
   build-android-so:
@@ -126,3 +132,25 @@ jobs:
           name: ijkplayer-android-so-${{ env.TARGET_ABIS }}-${{ env.FFMPEG_CONFIG }}
           path: ${{ runner.temp }}/ijkplayer-android-so
           if-no-files-found: error
+
+      - name: Package and publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME}"
+          PKG_DIR="${RUNNER_TEMP}/ijkplayer-android-so"
+          TAR_PATH="${RUNNER_TEMP}/ijkplayer-android-so-${TAG_NAME}.tar.gz"
+          ZIP_PATH="${RUNNER_TEMP}/ijkplayer-android-so-${TAG_NAME}.zip"
+
+          tar -czf "${TAR_PATH}" -C "${PKG_DIR}" .
+          (cd "${PKG_DIR}" && zip -rq "${ZIP_PATH}" .)
+
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${TAG_NAME}" --clobber "${ZIP_PATH}" "${TAR_PATH}"
+          else
+            gh release create "${TAG_NAME}" \
+              --title "ijkplayer ${TAG_NAME}" \
+              --generate-notes \
+              "${ZIP_PATH}" "${TAR_PATH}"
+          fi
