@@ -53,7 +53,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install host build tools (nasm, ninja)
         run: |
@@ -61,7 +61,7 @@ jobs:
           sudo apt-get install -y nasm ninja-build
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
       - name: Install Android NDK and CMake
         run: |
@@ -121,7 +121,7 @@ jobs:
           find "${DIST_DIR}" -type f | sort
 
       - name: Upload built .so artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ijkplayer-android-so-${{ env.TARGET_ABIS }}-${{ env.FFMPEG_CONFIG }}
           path: ${{ runner.temp }}/ijkplayer-android-so
