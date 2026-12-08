@@ -3,6 +3,7 @@
 plugins {
     id 'com.android.application' version '9.5.3' apply false
     id 'com.android.library' version '9.5.3' apply false
+    id 'com.vanniktech.maven.publish' version '0.37.0' apply false
 }
 
 ext {
@@ -12,6 +13,6 @@ ext {
     minSdkVersion = 21
     targetSdkVersion = 36
 
-    versionCode = 800800
-    versionName = "0.8.8"
+    versionCode = 900000
+    versionName = "0.9.0"
 }

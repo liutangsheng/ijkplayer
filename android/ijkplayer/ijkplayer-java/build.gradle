@@ -1,11 +1,13 @@
 plugins {
     id 'com.android.library'
+    id 'com.vanniktech.maven.publish'
 }
 
 android {
     namespace = 'tv.danmaku.ijk.media.player'
     compileSdk = rootProject.ext.compileSdkVersion
     buildToolsVersion = rootProject.ext.buildToolsVersion
+    enableKotlin = false
 
     lint {
         abortOnError = false
@@ -20,6 +22,16 @@ android {
             minifyEnabled = false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
+    }
+
+    sourceSets.main {
+        jniLibs.srcDirs = [
+                'src/main/libs',
+                '../ijkplayer-arm64/src/main/libs',
+                '../ijkplayer-armv7a/src/main/libs',
+                '../ijkplayer-x86/src/main/libs',
+                '../ijkplayer-x86_64/src/main/libs',
+        ]
     }
 }
 
